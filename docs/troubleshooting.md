@@ -11,9 +11,9 @@ Cause: System Chrome on macOS 26 (Tahoe) and certain Windows 11 setups crashes o
 Fix: Force the bundled Patchright Chromium.
 
 ```bash
-BROWSER_CHANNEL=chromium npx notebooklm-mcp@latest
+BROWSER_CHANNEL=chromium node dist/index.js
 # or
-NOTEBOOKLM_BROWSER_CHANNEL=chromium npx notebooklm-mcp@latest
+NOTEBOOKLM_BROWSER_CHANNEL=chromium node dist/index.js
 ```
 
 The fallback is also auto-applied when launch errors match the known patterns, but setting the env var explicitly makes the choice deterministic.
@@ -26,7 +26,7 @@ Checks:
 
 1. Confirm the answer wait is sufficient — long-form prompts on notebooks with many sources legitimately exceed 2 min.
    ```bash
-   ANSWER_TIMEOUT_MS=900000 npx notebooklm-mcp@latest   # 15 minutes
+   ANSWER_TIMEOUT_MS=900000 node dist/index.js   # 15 minutes
    ```
    Or per-call: `browser_options.timeout_ms`.
 2. Run with a visible browser to see what NotebookLM is doing:
@@ -70,10 +70,10 @@ Symptom: `setup_auth` fails on a server with no display because the login window
 Fix: Run the one-time setup under `xvfb-run`. After login the persistent Chrome profile lets every subsequent run go fully headless.
 
 ```bash
-xvfb-run -a npx notebooklm-mcp@latest
+xvfb-run -a node dist/index.js
 # call setup_auth from your client, complete login, then exit
 # from then on, run normally:
-npx notebooklm-mcp@latest
+node dist/index.js
 ```
 
 ## "Unknown resource: mcp://notebooklm"
@@ -105,7 +105,7 @@ Cause: Another Chrome owns the base profile.
 Fix: The default `NOTEBOOK_PROFILE_STRATEGY=auto` falls back to an isolated per-instance profile. To force isolation always:
 
 ```bash
-NOTEBOOK_PROFILE_STRATEGY=isolated npx notebooklm-mcp@latest
+NOTEBOOK_PROFILE_STRATEGY=isolated node dist/index.js
 ```
 
 ## Rate limit reached
@@ -117,7 +117,7 @@ Options:
 - Use `re_auth` to switch to a different Google account.
 - Use multi-account mode for a clean separation:
   ```bash
-  NOTEBOOKLM_ACCOUNT=backup npx notebooklm-mcp@latest
+  NOTEBOOKLM_ACCOUNT=backup node dist/index.js
   ```
 - Wait until the daily quota resets.
 - Upgrade to Google AI Pro/Ultra for higher limits.
@@ -127,9 +127,9 @@ Options:
 The default `160–240 WPM` range is realistic but slow for batch use. Either disable stealth typing or tighten the range:
 
 ```bash
-STEALTH_HUMAN_TYPING=false npx notebooklm-mcp@latest
+STEALTH_HUMAN_TYPING=false node dist/index.js
 # or
-TYPING_WPM_MIN=400 TYPING_WPM_MAX=600 npx notebooklm-mcp@latest
+TYPING_WPM_MIN=400 TYPING_WPM_MAX=600 node dist/index.js
 ```
 
 ## Citations are empty for `source_format=footnotes`
@@ -145,7 +145,7 @@ The DOM citation panel is read after the answer settles. If it is empty:
 In v2 the follow-up reminder appended to `ask_question` answers is off by default. Re-enable with:
 
 ```bash
-NOTEBOOKLM_FOLLOW_UP_REMINDER=true npx notebooklm-mcp@latest
+NOTEBOOKLM_FOLLOW_UP_REMINDER=true node dist/index.js
 ```
 
 ## AI marker breaks downstream parsing
@@ -153,13 +153,13 @@ NOTEBOOKLM_FOLLOW_UP_REMINDER=true npx notebooklm-mcp@latest
 The default answer text starts with `[AI-GENERATED via Gemini 2.5 (NotebookLM) — …]`. To return to the unprefixed answer, set:
 
 ```bash
-NOTEBOOKLM_AI_MARKER=false npx notebooklm-mcp@latest
+NOTEBOOKLM_AI_MARKER=false node dist/index.js
 ```
 
 Or replace the prefix with your own:
 
 ```bash
-NOTEBOOKLM_AI_MARKER_PREFIX="[notebooklm]" npx notebooklm-mcp@latest
+NOTEBOOKLM_AI_MARKER_PREFIX="[notebooklm]" node dist/index.js
 ```
 
 The `_provenance` envelope on the result remains regardless.

@@ -1,9 +1,26 @@
-# NotebookLM MCP Server
+# NotebookLM MCP Server — patched fork
 
-[![npm](https://img.shields.io/npm/v/notebooklm-mcp.svg)](https://www.npmjs.com/package/notebooklm-mcp)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-blue.svg)](https://www.typescriptlang.org/)
 [![MCP](https://img.shields.io/badge/MCP-Streamable--HTTP-green.svg)](https://modelcontextprotocol.io/)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
+> ### Read this first
+>
+> This is a fork of **[PleasePrompto/notebooklm-mcp](https://github.com/PleasePrompto/notebooklm-mcp)**,
+> kept working against the current site. All credit for the project belongs upstream.
+>
+> **`notebooklm-mcp@2.0.0` on npm does not work.** Google renamed NotebookLM to *Gemini Notebook*
+> on **2026-07-16** and moved it to `notebook.google.com`; Gemini 2.5 also changed the answer DOM.
+> Three independent code paths break as a result — you cannot complete first-time login, and if you
+> could, `ask_question` would hand back the model's reasoning trace instead of the answer.
+>
+> Upstream has had no commits since 2026-05 and every fix sits in an unmerged pull request. This
+> fork applies them. The patches are other people's work, merged with their commits intact — see
+> **[FORK-CHANGELOG.md](./FORK-CHANGELOG.md)** for who wrote what, what was rejected, and why.
+>
+> **Install from source, not from npm** → [Install](#install). The npm package is the broken one.
+
+---
 
 MCP server for Google NotebookLM. It drives a real Chrome via Patchright (stealth + persistent fingerprint) so an agent can chat against a notebook, ingest sources, generate audio overviews, and read DOM-level citations. Two transports are supported: `stdio` (default) and Streamable-HTTP. v2.0.0 is the current line; v1 is no longer supported.
 
@@ -29,42 +46,49 @@ MCP server for Google NotebookLM. It drives a real Chrome via Patchright (stealt
 - **Chrome** (stable channel) preferred. The bundled Patchright Chromium is used as a fallback when Chrome refuses to launch — set `BROWSER_CHANNEL=chromium` to force it.
 - **Linux / macOS / Windows.**
 - **WSL2 + WSLg** (Windows 11+) is fully supported. WSL1 cannot launch a Chromium and is not supported — upgrade to WSL2.
-- **Headless Linux servers**: the one-time `setup_auth` needs a display because the login flow opens a visible window. Run it once under `xvfb-run` (`xvfb-run -a npx notebooklm-mcp`). After login, the persistent Chrome profile lets every subsequent run go fully headless.
+- **Headless Linux servers**: the one-time `setup_auth` needs a display because the login flow opens a visible window. Run it once under `xvfb-run` (`xvfb-run -a node dist/index.js`). After login, the persistent Chrome profile lets every subsequent run go fully headless.
 
 ---
 
 ## Install
 
-### Published package
+This fork is **not published to npm** — `npx notebooklm-mcp@latest` fetches the broken upstream
+release. Build from source:
 
 ```bash
-npx notebooklm-mcp@latest
-```
-
-This is the recommended path for end users. `npx` keeps the binary cached and self-updates on `@latest`.
-
-### From source
-
-```bash
-git clone https://github.com/PleasePrompto/notebooklm-mcp
+git clone https://github.com/jkurczewski/notebooklm-mcp
 cd notebooklm-mcp
 npm install
 npm run build
-node dist/index.js
+npm test          # 29 tests covering the answer-extraction fix
 ```
 
-The `prepare` script also runs `npm run build`, so a fresh `npm install` produces a runnable `dist/index.js`.
+The `prepare` script also runs `npm run build`, so a fresh `npm install` already produces a runnable
+`dist/index.js`.
+
+### Browser
+
+If Chrome (stable channel) is installed, nothing else is needed. Without it, install the bundled
+Patchright Chromium **from the clone directory**, so the browser build matches this repo's own
+Patchright version:
+
+```bash
+npx patchright install chromium
+```
+
+Then set `BROWSER_CHANNEL=chromium`. Running the install from elsewhere pulls a different browser
+revision and the server fails instantly with
+`Executable doesn't exist at .../ms-playwright/chromium-<n>/…`.
 
 ---
 
 ## Connect to Claude Code
 
-CLI form:
-
 ```bash
-claude mcp add notebooklm -- npx notebooklm-mcp@latest
-# or, from a local clone:
 claude mcp add notebooklm -- node /absolute/path/to/notebooklm-mcp/dist/index.js
+
+# no Chrome on the machine:
+claude mcp add notebooklm -e BROWSER_CHANNEL=chromium -- node /absolute/path/to/notebooklm-mcp/dist/index.js
 ```
 
 Manual form — drop into `~/.claude.json`:
@@ -73,14 +97,14 @@ Manual form — drop into `~/.claude.json`:
 {
   "mcpServers": {
     "notebooklm": {
-      "command": "npx",
-      "args": ["notebooklm-mcp@latest"]
+      "command": "node",
+      "args": ["/absolute/path/to/notebooklm-mcp/dist/index.js"]
     }
   }
 }
 ```
 
-For a local build, replace `command`/`args` with `"command": "node"`, `"args": ["/absolute/path/to/dist/index.js"]`.
+Adding a server mid-session does not expose its tools — restart your client afterwards.
 
 ---
 
@@ -92,8 +116,8 @@ For a local build, replace `command`/`args` with `"command": "node"`, `"args": [
 {
   "mcpServers": {
     "notebooklm": {
-      "command": "npx",
-      "args": ["notebooklm-mcp@latest"]
+      "command": "node",
+      "args": ["/absolute/path/to/notebooklm-mcp/dist/index.js"]
     }
   }
 }
@@ -102,12 +126,12 @@ For a local build, replace `command`/`args` with `"command": "node"`, `"args": [
 ### Codex CLI
 
 ```bash
-codex mcp add notebooklm npx notebooklm-mcp@latest
+codex mcp add notebooklm node /absolute/path/to/notebooklm-mcp/dist/index.js
 ```
 
 ### Generic MCP client (stdio)
 
-Any client that can spawn an MCP server over stdio can use the same `npx notebooklm-mcp@latest` invocation. The server speaks MCP 2025 + the SDK's `Server` capability set (`tools`, `resources`, `prompts`, `completions`, `logging`).
+Any client that can spawn an MCP server over stdio can run `node /absolute/path/to/dist/index.js`. The server speaks MCP 2025 + the SDK's `Server` capability set (`tools`, `resources`, `prompts`, `completions`, `logging`).
 
 ### HTTP-only clients (n8n, Zapier, Make, hosted agents)
 
@@ -135,6 +159,10 @@ Auth tools:
 
 To force a visible browser for any browser-driven tool, pass `show_browser=true` or `browser_options.show=true` on the tool call.
 
+> **`setup_auth` deletes the Chrome profile before every attempt — including attempts that then
+> fail.** Never call it to check whether you are logged in: it destroys a working session. Use
+> `get_health`, which is read-only and reports `authenticated`.
+
 ---
 
 ## Transports
@@ -144,15 +172,15 @@ The server speaks MCP over either stdio or Streamable-HTTP.
 ### stdio (default)
 
 ```bash
-npx notebooklm-mcp@latest
+node dist/index.js
 ```
 
 ### Streamable-HTTP
 
 ```bash
-npx notebooklm-mcp@latest --transport http --port 3000
+node dist/index.js --transport http --port 3000
 # bind to all interfaces:
-npx notebooklm-mcp@latest --transport http --port 3000 --host 0.0.0.0
+node dist/index.js --transport http --port 3000 --host 0.0.0.0
 ```
 
 Equivalent env vars: `NOTEBOOKLM_TRANSPORT=http`, `NOTEBOOKLM_PORT=3000`, `NOTEBOOKLM_HOST=0.0.0.0`.
@@ -177,10 +205,10 @@ Default host is `127.0.0.1`. Bind to `0.0.0.0` only when the server is reachable
 Run distinct Chrome profiles for different Google accounts:
 
 ```bash
-npx notebooklm-mcp@latest --account work
-npx notebooklm-mcp@latest --account personal
+node dist/index.js --account work
+node dist/index.js --account personal
 # or via env:
-NOTEBOOKLM_ACCOUNT=work npx notebooklm-mcp@latest
+NOTEBOOKLM_ACCOUNT=work node dist/index.js
 ```
 
 Each account gets its own subtree under `<dataDir>/accounts/<name>/` — separate cookies, separate `chrome_profile`, separate auth state. Account names must match `[a-z0-9][a-z0-9-_]{0,30}`. The first run for a new account requires its own `setup_auth`.
@@ -256,22 +284,22 @@ Profiles trim the tool list to keep host-agent context budgets in check.
 Set the profile persistently:
 
 ```bash
-npx notebooklm-mcp config set profile minimal
-npx notebooklm-mcp config get
+node dist/index.js config set profile minimal
+node dist/index.js config get
 ```
 
 Override per-process via env var:
 
 ```bash
-NOTEBOOKLM_PROFILE=standard npx notebooklm-mcp@latest
+NOTEBOOKLM_PROFILE=standard node dist/index.js
 ```
 
 Disable specific tools regardless of profile:
 
 ```bash
-npx notebooklm-mcp config set disabled-tools cleanup_data,re_auth
+node dist/index.js config set disabled-tools cleanup_data,re_auth
 # or
-NOTEBOOKLM_DISABLED_TOOLS=cleanup_data,re_auth npx notebooklm-mcp@latest
+NOTEBOOKLM_DISABLED_TOOLS=cleanup_data,re_auth node dist/index.js
 ```
 
 Settings are persisted in `<configDir>/settings.json` (XDG/`%APPDATA%` location, see config.ts).
