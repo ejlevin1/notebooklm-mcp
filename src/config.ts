@@ -30,16 +30,26 @@ const paths = envPaths("notebooklm-mcp", { suffix: "" });
 export const NOTEBOOKLM_HOSTS = ["notebook.google.com", "notebooklm.google.com"] as const;
 
 /**
- * True when `url` points at NotebookLM on any of its known hosts.
+ * True when `url` points at an *authenticated* NotebookLM page on any of its
+ * known hosts.
+ *
  * Compares the parsed hostname so a lookalike host such as
- * notebook.google.com.evil.test cannot match.
+ * notebook.google.com.evil.test cannot match, and so a host name sitting inside
+ * a `continue=` query parameter cannot false-match either.
+ *
+ * `/login` is excluded (taken from PR #80): an unauthenticated visit to
+ * notebook.google.com redirects to `/login?continue=…`, which is on a valid
+ * host but is precisely the page that means "not signed in yet". Without this,
+ * login-success detection can fire on the pre-auth page and persist browser
+ * state before the session cookie exists.
  */
 export function isNotebookLmUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return (
       parsed.protocol === "https:" &&
-      (NOTEBOOKLM_HOSTS as readonly string[]).includes(parsed.hostname)
+      (NOTEBOOKLM_HOSTS as readonly string[]).includes(parsed.hostname) &&
+      !parsed.pathname.startsWith("/login")
     );
   } catch {
     return false;

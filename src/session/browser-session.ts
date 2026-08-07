@@ -37,7 +37,7 @@ import {
   type AudioGenerationResult,
   type DownloadAudioResult,
 } from "../notebooklm/audio.js";
-import { CONFIG } from "../config.js";
+import { CONFIG, isNotebookLmUrl } from "../config.js";
 import { log } from "../utils/logger.js";
 import type { SessionInfo, ProgressCallback } from "../types.js";
 import { RateLimitError } from "../errors.js";
@@ -285,16 +285,14 @@ export class BrowserSession {
     }
   }
 
-  private getOriginFromUrl(url: string): string | null {
-    try {
-      return new URL(url).origin;
-    } catch {
-      return null;
-    }
-  }
-
   /**
-   * Safely restore sessionStorage when the page is on the expected origin
+   * Safely restore sessionStorage once the page is on a notebook host
+   *
+   * Taken from PR #80. This used to require the page origin to equal the origin
+   * of the stored notebook URL. Since the rebrand those two routinely differ —
+   * a notebook URL saved as notebooklm.google.com lands on notebook.google.com
+   * after Google's redirect — so the exact-origin comparison never matched and
+   * sessionStorage was silently never restored. Accept either notebook host.
    */
   private async restoreSessionStorage(
     sessionData: Record<string, string>,
@@ -305,12 +303,6 @@ export class BrowserSession {
       return;
     }
 
-    const targetOrigin = this.getOriginFromUrl(this.notebookUrl);
-    if (!targetOrigin) {
-      log.warning(`  ⚠️  Unable to determine target origin for sessionStorage restore`);
-      return;
-    }
-
     let restored = false;
 
     const applyToPage = async (): Promise<boolean> => {
@@ -318,8 +310,7 @@ export class BrowserSession {
         return false;
       }
 
-      const currentOrigin = this.getOriginFromUrl(this.page.url());
-      if (currentOrigin !== targetOrigin) {
+      if (!isNotebookLmUrl(this.page.url())) {
         return false;
       }
 
