@@ -384,7 +384,46 @@ export const Selectors = {
   },
 
   notebooks: {
-    projectCard: 'button[aria-labelledby*="project-"]',
+    /**
+     * A notebook card on the home page.
+     *
+     * NOT a `<button>` — the labelled element is `<a role="link">`, so the
+     * older `button[aria-labelledby*="project-"]` form matched zero nodes on
+     * the live page. Kept attribute-only so it survives the element swapping
+     * back again.
+     */
+    projectCard: '[aria-labelledby*="project-"]',
+
+    /**
+     * Home-page layout, verified 2026-08 against notebook.google.com.
+     *
+     *   <div class="my-projects-container">      <- "Recent notebooks" (yours)
+     *     <project-button><mat-card>
+     *       <a role="link" href="/notebook/<uuid>"
+     *          aria-labelledby="project-<uuid>-title project-<uuid>-emoji"></a>
+     *       <span id="project-<uuid>-title">Name</span>
+     *       <div  id="project-<uuid>-subtitle">Dec 3, 2025 · 40 sources</div>
+     *
+     * The anchor is EMPTY — no text and no aria-label. Names only come back by
+     * following aria-labelledby, or from the `project-<uuid>-title` id.
+     */
+    home: {
+      /**
+       * Wrapper around the user's OWN notebooks. Everything outside it on the
+       * home page is Google's "Featured notebooks" carousel — roughly ten demo
+       * notebooks that must never be imported into the library.
+       */
+      ownContainer: ".my-projects-container",
+      /** Google's featured/promo carousel. Excluded from sync. */
+      featuredGrid: ".single-row-layout",
+      /** Any link to a notebook, in either section. */
+      notebookLink: 'a[href*="/notebook/"]',
+      /** Element id holding a card's display name, given its uuid. */
+      titleId: (id: string) => `project-${id}-title`,
+      /** Element id holding "<date> · <n> sources", given its uuid. */
+      subtitleId: (id: string) => `project-${id}-subtitle`,
+    },
+
     cardMenuButton: [
       'button[aria-label*="menu" i]',
       'button[aria-label*="options" i]',
