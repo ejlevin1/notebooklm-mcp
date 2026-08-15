@@ -48,3 +48,6 @@ venv/
 .playwright-mcp/
 tmp/
 studio-*.png
+
+# probe artifacts (scripts/probe-notebook-sync.ts)
+.probe-out/
