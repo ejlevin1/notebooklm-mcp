@@ -34,6 +34,55 @@ test("credential-bearing keys are redacted, whatever they are called", () => {
   }
 });
 
+test("masking proves presence and length without emitting the value", () => {
+  const out = redact({ login_password: "hunter2" }) as Record<string, string>;
+
+  assert.ok(!out.login_password.includes("hunter2"));
+  // Length is the point of masking over dropping — it says the field arrived
+  // and was non-empty, which is what you need while debugging.
+  assert.match(out.login_password, /7 chars/);
+  assert.match(out.login_password, /#[0-9a-f]{6}/);
+});
+
+test("no character of a masked value leaks, not even first/last", () => {
+  const secret = "Zq7!vBn2xW";
+  const dumped = formatForLog({ password: secret });
+
+  // Rules out the "hu***r2" convention: fine for a long token, a real leak
+  // for a short password.
+  for (let i = 0; i < secret.length; i++) {
+    for (let j = i + 2; j <= secret.length; j++) {
+      const fragment = secret.slice(i, j);
+      assert.ok(!dumped.includes(fragment), `leaked fragment "${fragment}": ${dumped}`);
+    }
+  }
+});
+
+test("identical secrets fingerprint alike, different ones do not", () => {
+  const a = redact({ password: "same" }) as Record<string, string>;
+  const b = redact({ password: "same" }) as Record<string, string>;
+  const c = redact({ password: "different" }) as Record<string, string>;
+
+  // Lets you see "the password changed between these two calls" in a log.
+  assert.equal(a.password, b.password);
+  assert.notEqual(a.password, c.password);
+});
+
+test("an empty secret is distinguishable from a present one", () => {
+  const out = redact({ password: "" }) as Record<string, string>;
+
+  // "You passed an empty password" is a real bug worth being able to see.
+  assert.match(out.password, /empty/);
+});
+
+test("a non-string under a sensitive key is masked by type, not content", () => {
+  const dumped = formatForLog({ credentials: { password: "hunter2", user: "eric" } });
+
+  assert.ok(!dumped.includes("hunter2"));
+  assert.ok(!dumped.includes("eric"), "must not descend into a sensitive container");
+  assert.ok(dumped.includes("object"));
+});
+
 test("ordinary fields survive redaction", () => {
   const out = redact({ question: "What is the Agent SDK?", notebook_id: "claude-code" }) as Record<
     string,

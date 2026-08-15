@@ -11,9 +11,16 @@
  * exact names: a future `google_password` or `authToken` field should redact
  * by default. Getting this wrong writes credentials to disk permanently, so it
  * errs toward over-redaction.
+ *
+ * Sensitive values are MASKED rather than dropped — `[REDACTED 8 chars
+ * #a1b2c3]` — so a debug log still shows that the field arrived, how long it
+ * was, and whether it changed between calls, which is most of what the field
+ * is worth during debugging. No characters of the value are ever emitted.
  */
 
-/** Any key containing one of these (case-insensitive) has its value replaced. */
+import { createHash, randomBytes } from "crypto";
+
+/** Any key containing one of these (case-insensitive) has its value masked. */
 const SENSITIVE_KEY_PATTERNS = [
   "password",
   "passwd",
@@ -28,7 +35,46 @@ const SENSITIVE_KEY_PATTERNS = [
   "sessionstorage",
 ] as const;
 
-const REDACTED = "[REDACTED]";
+/**
+ * Per-process salt for value fingerprints.
+ *
+ * Without it, a fingerprint is a confirmation oracle: 24 bits of unsalted
+ * SHA-256 over a password is enough for anyone holding the log to brute-force
+ * a dictionary and check for a match. Salting keeps the fingerprint useful for
+ * "is this the same value as the line above?" within one run, while making it
+ * meaningless to anyone who only has the log.
+ *
+ * Regenerated every start, so fingerprints deliberately do NOT correlate
+ * across runs.
+ */
+const FINGERPRINT_SALT = randomBytes(16);
+
+/**
+ * Mask a sensitive value: prove it was present, show how long it was, and
+ * give it a comparable fingerprint — without emitting any of its characters.
+ *
+ * Deliberately no "first/last N characters" reveal. That convention is fine
+ * for a long high-entropy token but not for a Google password, and this
+ * denylist covers both with one policy.
+ *
+ * Length itself is a small disclosure; it is the point of masking rather than
+ * dropping the field, and is far less sensitive than the content.
+ */
+function mask(value: unknown): string {
+  if (typeof value !== "string") {
+    // Objects/arrays under a sensitive key: say what it was, not what it held.
+    return `[REDACTED ${Array.isArray(value) ? "array" : typeof value}]`;
+  }
+  if (value.length === 0) return "[REDACTED empty]";
+
+  const fingerprint = createHash("sha256")
+    .update(FINGERPRINT_SALT)
+    .update(value)
+    .digest("hex")
+    .slice(0, 6);
+
+  return `[REDACTED ${value.length} chars #${fingerprint}]`;
+}
 
 /** Longest string kept verbatim; answers and summaries can run to pages. */
 const MAX_STRING_LENGTH = 800;
@@ -71,7 +117,7 @@ export function redact(value: unknown, depth = 0): unknown {
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = isSensitiveKey(key) ? REDACTED : redact(item, depth + 1);
+      out[key] = isSensitiveKey(key) ? mask(item) : redact(item, depth + 1);
     }
     return out;
   }
