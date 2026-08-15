@@ -384,7 +384,80 @@ export const Selectors = {
   },
 
   notebooks: {
-    projectCard: 'button[aria-labelledby*="project-"]',
+    /**
+     * A notebook card on the home page.
+     *
+     * NOT a `<button>` — the labelled element is `<a role="link">`, so the
+     * older `button[aria-labelledby*="project-"]` form matched zero nodes on
+     * the live page. Kept attribute-only so it survives the element swapping
+     * back again.
+     */
+    projectCard: '[aria-labelledby*="project-"]',
+
+    /**
+     * Home-page layout, verified 2026-08 against notebook.google.com.
+     *
+     *   <div class="my-projects-container">      <- "Recent notebooks" (yours)
+     *     <project-button><mat-card>
+     *       <a role="link" href="/notebook/<uuid>"
+     *          aria-labelledby="project-<uuid>-title project-<uuid>-emoji"></a>
+     *       <span id="project-<uuid>-title">Name</span>
+     *       <div  id="project-<uuid>-subtitle">Dec 3, 2025 · 40 sources</div>
+     *
+     * The anchor is EMPTY — no text and no aria-label. Names only come back by
+     * following aria-labelledby, or from the `project-<uuid>-title` id.
+     */
+    home: {
+      /**
+       * Wrapper around the user's OWN notebooks. Everything outside it on the
+       * home page is Google's "Featured notebooks" carousel — roughly ten demo
+       * notebooks that must never be imported into the library.
+       */
+      ownContainer: ".my-projects-container",
+      /** Google's featured/promo carousel. Excluded from sync. */
+      featuredGrid: ".single-row-layout",
+      /** Any link to a notebook, in either section. */
+      notebookLink: 'a[href*="/notebook/"]',
+      /** Element id holding a card's display name, given its uuid. */
+      titleId: (id: string) => `project-${id}-title`,
+      /** Element id holding "<date> · <n> sources", given its uuid. */
+      subtitleId: (id: string) => `project-${id}-subtitle`,
+    },
+
+    /**
+     * Inside a single notebook, verified 2026-08. Used to enrich a synced
+     * library entry with metadata the home page does not carry.
+     *
+     * Reading these costs NOTHING against the free tier's 50 queries/day —
+     * only `ask_question` spends a query. That is the whole reason enrichment
+     * scrapes the page instead of asking the notebook to describe itself.
+     */
+    notebookPage: {
+      /**
+       * NotebookLM's own generated overview of the notebook, shown in the
+       * chat panel's empty state. A ready-made `description`.
+       *
+       * Absent on a notebook with no sources, and on one whose summary has
+       * not been generated yet — callers must treat "" as normal.
+       */
+      summary: ".notebook-summary .summary-content",
+      /**
+       * Source rows in the left panel. The row's own text is decorated with
+       * icon ligatures ("more_vert"), so the title is read from the stretched
+       * button's aria-label instead.
+       */
+      sourceButton: ".single-source-container .source-stretched-button",
+      /** "9 sources" in the notebook header. */
+      sourceCount: ".cover-subtitle-source-count",
+      /**
+       * The "Let's start your notebook…" panel shown when a notebook has no
+       * sources. Present ONLY on an empty notebook, so it is what lets
+       * enrichment give up immediately instead of waiting out the full
+       * source/summary timeouts on a notebook that will never have either.
+       */
+      zeroState: "chat-panel-zero-state .zero-state-container",
+    },
+
     cardMenuButton: [
       'button[aria-label*="menu" i]',
       'button[aria-label*="options" i]',

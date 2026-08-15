@@ -57,6 +57,21 @@ export function isNotebookLmUrl(url: string): boolean {
 }
 
 /**
+ * Pull the notebook uuid out of a NotebookLM URL, lowercased.
+ *
+ * The uuid is the only stable identity a notebook has: library ids are
+ * name-derived slugs, display names get renamed, and the same notebook can be
+ * reached via either host, with or without an `?authuser=N` suffix. Returns
+ * null for anything that is not a notebook URL.
+ */
+export function extractNotebookUuid(url: string): string | null {
+  const match = url.match(
+    /\/notebook\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i
+  );
+  return match ? match[1].toLowerCase() : null;
+}
+
+/**
  * Google NotebookLM Auth URL (used by setup_auth)
  * This is the base Google login URL that redirects to NotebookLM
  */

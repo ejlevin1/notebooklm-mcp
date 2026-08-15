@@ -16,6 +16,7 @@
 import type { BrowserContext, Page } from "patchright";
 import type { SharedContextManager } from "./shared-context-manager.js";
 import type { AuthManager } from "../auth/auth-manager.js";
+import { CRITICAL_COOKIE_NAMES } from "../auth/auth-manager.js";
 import { humanType, randomDelay } from "../utils/stealth-utils.js";
 import { snapshotAllResponses } from "../utils/page-utils.js";
 import { waitForStableAnswer, snapshotPriorAnswers } from "../notebooklm/chat.js";
@@ -121,7 +122,9 @@ export class BrowserSession {
         log.warning(`  🔑 Session ${this.sessionId} needs authentication`);
         const loginSuccess = await this.ensureAuthenticated();
         if (!loginSuccess) {
-          throw new Error("Failed to authenticate session");
+          // "Failed to authenticate session" told nobody anything. Say which
+          // failure this is and what fixes it.
+          throw new Error(await this.describeAuthFailure());
         }
       } else {
         log.success(`  ✅ Session already authenticated`);
@@ -142,6 +145,14 @@ export class BrowserSession {
         log.info(`  ℹ️  No saved sessionStorage found (fresh session)`);
       }
 
+      // Check WHERE we actually landed before blaming the interface.
+      //
+      // Without this, an unauthenticated session sits on Google's sign-in page
+      // waiting for a chat input that will never render, then reports
+      // "Could not find NotebookLM chat input" — which sends everyone looking
+      // at selectors instead of at auth.
+      await this.assertOnNotebookPage();
+
       // Wait for NotebookLM interface to load
       log.info(`  ⏳ Waiting for NotebookLM interface...`);
       await this.waitForNotebookLMReady();
@@ -157,6 +168,78 @@ export class BrowserSession {
       }
       throw error;
     }
+  }
+
+  /**
+   * Fail with an actionable message when the page is not actually a notebook.
+   *
+   * `isNotebookLmUrl()` excludes `/login`, so this catches the case where the
+   * host is right but the session is not signed in. Also distinguishes the
+   * two ways that happens, because the fixes are completely different:
+   *
+   *   - no cookies in the context at all → another process almost certainly
+   *     holds the Chrome profile. Chrome allows ONE process per
+   *     `user-data-dir`; a second server starts with an empty cookie jar and
+   *     silently behaves like a logged-out user.
+   *   - cookies present but rejected → the Google session really has expired.
+   */
+  private async assertOnNotebookPage(): Promise<void> {
+    if (!this.page) {
+      throw new Error("Page not initialized");
+    }
+
+    const currentUrl = this.page.url();
+    if (isNotebookLmUrl(currentUrl)) {
+      return;
+    }
+
+    log.error(`  🔒 Not on a notebook page — landed on: ${currentUrl}`);
+
+    throw new Error(
+      `${await this.describeAuthFailure()}\n(Expected a notebook page, got: ${currentUrl})`
+    );
+  }
+
+  /**
+   * Explain an authentication failure in terms of what to actually DO.
+   *
+   * Distinguishes the two causes, because their fixes are unrelated:
+   *
+   *   - no cookies in the context at all → another process almost certainly
+   *     holds the Chrome profile. Chrome allows ONE process per
+   *     `user-data-dir`; a second server starts with an empty cookie jar and
+   *     behaves exactly like a logged-out user, no matter how good the saved
+   *     auth state on disk is.
+   *   - cookies present but rejected → the Google session really has expired.
+   */
+  private async describeAuthFailure(): Promise<string> {
+    const cookies = await this.context.cookies().catch(() => []);
+    const liveCritical = cookies.filter((c) => CRITICAL_COOKIE_NAMES.includes(c.name)).length;
+
+    // Distinguishing signal: does auth exist ON DISK but not in this browser?
+    // Contention is not "zero cookies" — a second Chrome on a locked profile
+    // still picks up a few non-auth ones (measured: 3) while getting none of
+    // the Google session cookies.
+    const savedStateIsGood = await this.authManager.hasSavedState().catch(() => false);
+
+    if (liveCritical === 0 && savedStateIsGood) {
+      return (
+        "Not authenticated with NotebookLM: saved auth exists on disk, but this " +
+        `browser has none of the Google session cookies (${cookies.length} ` +
+        "non-auth cookies only). Another notebooklm-mcp process is probably " +
+        "already running and holding the Chrome profile — Chrome allows one " +
+        "process per profile directory, and the second starts logged out no " +
+        "matter how good the saved state is. Close the other instance " +
+        `(including any leftover headless Chrome using ${CONFIG.chromeProfileDir}) ` +
+        "and retry. If nothing else is running, run setup_auth."
+      );
+    }
+
+    return (
+      `Not authenticated with NotebookLM: the saved Google session was rejected ` +
+      `(${liveCritical} of ${CRITICAL_COOKIE_NAMES.length} critical cookies present). ` +
+      `Run setup_auth to sign in again, or re_auth to switch accounts.`
+    );
   }
 
   /**
@@ -193,9 +276,12 @@ export class BrowserSession {
         log.success("  ✅ Chat input ready (fallback)!");
       } catch (error) {
         log.error(`  ❌ NotebookLM interface not ready: ${error}`);
+        // The URL is the first thing anyone debugging this needs, and the
+        // error above never carried it.
         throw new Error(
-          "Could not find NotebookLM chat input. " +
-            "Please ensure the notebook page has loaded correctly.",
+          "Could not find NotebookLM chat input. The page loaded but never " +
+            `rendered the query box (current URL: ${this.page.url()}). ` +
+            "Re-run with NOTEBOOKLM_LOG_LEVEL=debug for the full tool trace.",
           { cause: error }
         );
       }

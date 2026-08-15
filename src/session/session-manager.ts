@@ -15,10 +15,22 @@
 import type { AuthManager } from "../auth/auth-manager.js";
 import { BrowserSession } from "./browser-session.js";
 import { SharedContextManager } from "./shared-context-manager.js";
-import { CONFIG } from "../config.js";
+import { CONFIG, isNotebookLmUrl } from "../config.js";
 import { log } from "../utils/logger.js";
-import type { SessionInfo } from "../types.js";
+import type { SessionInfo, ProgressCallback } from "../types.js";
+import {
+  discoverNotebooks,
+  scrapeNotebookDetails,
+  type DiscoverNotebooksResult,
+  type NotebookDetails,
+} from "../notebooklm/notebooks.js";
 import { randomBytes } from "crypto";
+
+/**
+ * Home page listing every notebook on the account. `notebooklm.google.com`
+ * 302s here since the 2026-07 rebrand.
+ */
+const NOTEBOOKLM_HOME_URL = "https://notebook.google.com/";
 
 export class SessionManager {
   private authManager: AuthManager;
@@ -159,6 +171,96 @@ export class SessionManager {
    */
   getSession(sessionId: string): BrowserSession | null {
     return this.sessions.get(sessionId) || null;
+  }
+
+  /**
+   * Scrape the NotebookLM home page for the notebooks this account owns.
+   *
+   * Deliberately NOT a BrowserSession: a session is bound to one notebook URL
+   * and waits for the chat input to appear, neither of which applies to the
+   * home page. This opens a short-lived tab in the same shared (persistent)
+   * context so the fingerprint and cookies stay identical, then closes it.
+   */
+  async discoverNotebooks(overrideHeadless?: boolean): Promise<DiscoverNotebooksResult> {
+    log.info("🔍 Discovering notebooks from NotebookLM home page...");
+
+    const context = await this.sharedContextManager.getOrCreateContext(overrideHeadless);
+    const page = await context.newPage();
+
+    try {
+      log.info(`  🌐 Navigating to: ${NOTEBOOKLM_HOME_URL}`);
+      await page.goto(NOTEBOOKLM_HOME_URL, {
+        waitUntil: "domcontentloaded",
+        timeout: CONFIG.browserTimeout,
+      });
+
+      // An unauthenticated visit 302s to /login?continue=… — same host, so a
+      // hostname check alone would pass. isNotebookLmUrl() excludes /login.
+      const landedOn = page.url();
+      if (!isNotebookLmUrl(landedOn)) {
+        throw new Error(
+          `Not authenticated — NotebookLM redirected to ${landedOn}. ` +
+            `Run setup_auth (or re_auth) and try again.`
+        );
+      }
+
+      return await discoverNotebooks(page);
+    } finally {
+      await page.close().catch(() => {
+        /* tab may already be gone if the context died */
+      });
+    }
+  }
+
+  /**
+   * Read each notebook's own page for the summary and source titles the home
+   * page does not carry.
+   *
+   * One page load per notebook, run sequentially in a SINGLE reused tab:
+   * opening N tabs at once against Google would both spike memory and look
+   * unlike a human driving one browser, which is the whole premise of the
+   * shared persistent context.
+   *
+   * A notebook that fails is recorded and skipped — one slow or broken page
+   * must not lose the metadata already gathered for the others.
+   */
+  async enrichNotebooks(
+    urls: string[],
+    onProgress?: ProgressCallback
+  ): Promise<Map<string, NotebookDetails>> {
+    const details = new Map<string, NotebookDetails>();
+    if (urls.length === 0) return details;
+
+    log.info(`📄 Enriching ${urls.length} notebook(s) from their own pages...`);
+
+    const context = await this.sharedContextManager.getOrCreateContext();
+    const page = await context.newPage();
+
+    try {
+      for (const [index, url] of urls.entries()) {
+        const position = `${index + 1}/${urls.length}`;
+        try {
+          log.info(`  [${position}] ${url}`);
+          await onProgress?.(`Reading notebook ${position}…`, index, urls.length);
+
+          await page.goto(url, {
+            waitUntil: "domcontentloaded",
+            timeout: CONFIG.browserTimeout,
+          });
+          details.set(url, await scrapeNotebookDetails(page));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log.warning(`  ⚠️  [${position}] Enrichment failed, skipping: ${message}`);
+        }
+      }
+    } finally {
+      await page.close().catch(() => {
+        /* tab may already be gone if the context died */
+      });
+    }
+
+    log.success(`✅ Enriched ${details.size}/${urls.length} notebook(s)`);
+    return details;
   }
 
   /**

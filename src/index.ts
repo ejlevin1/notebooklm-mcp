@@ -46,6 +46,7 @@ import { CliHandler } from "./utils/cli-handler.js";
 import { CONFIG, ensureDirectories } from "./config.js";
 import { startHttpTransport } from "./transport/http.js";
 import { log } from "./utils/logger.js";
+import { formatForLog } from "./utils/redact.js";
 
 /**
  * Server-level instructions consumed by MCP clients during initialization.
@@ -66,11 +67,17 @@ sources, ingest sources, generate Audio Overviews).
 
 1. \`get_health\` → if \`authenticated=false\`, run \`setup_auth\` (opens
    a browser tab — user logs in once, cookies persist).
-2. \`add_notebook\` to register a NotebookLM share-URL into the local
-   library (the user must provide the URL — see add_notebook for the link
-   workflow). Optionally \`select_notebook\` to make it the default.
+2. \`sync_notebooks\` to import every notebook already on the account —
+   no URLs needed. Or \`add_notebook\` to register a single NotebookLM
+   share-URL the user supplies. Optionally \`select_notebook\` to make one
+   the default.
 3. \`ask_question\` — start asking. Save the returned \`session_id\` and
    reuse it for follow-up questions to keep context.
+
+The library is a LOCAL registry, separate from the Google account: it
+starts EMPTY even when auth is working, so \`list_notebooks\` returning
+nothing means "nothing registered yet", not "not signed in". Run
+\`sync_notebooks\` (or \`add_notebook\`) to populate it.
 
 ## Notebook ID flow
 
@@ -222,6 +229,14 @@ class NotebookLMMCPServer {
         log.info(`  📊 Progress token: ${progressToken}`);
       }
 
+      // Full arguments, once, centrally — individual handlers only log the
+      // couple of fields they happen to care about. Redacted and truncated:
+      // stderr is commonly persisted to disk by MCP clients.
+      const startedAt = Date.now();
+      if (log.isDebug()) {
+        log.debug(`  ⬇️  ${name} args: ${formatForLog(args)}`);
+      }
+
       // Create progress callback function
       const sendProgress = async (message: string, progress?: number, total?: number) => {
         if (progressToken) {
@@ -267,6 +282,18 @@ class NotebookLMMCPServer {
                 use_cases?: string[];
                 tags?: string[];
               }
+            );
+            break;
+
+          case "sync_notebooks":
+            result = await this.toolHandlers.handleSyncNotebooks(
+              args as {
+                update_names?: boolean;
+                dry_run?: boolean;
+                show_browser?: boolean;
+                enrich?: boolean;
+              },
+              sendProgress
             );
             break;
 
@@ -412,6 +439,10 @@ class NotebookLMMCPServer {
             };
         }
 
+        if (log.isDebug()) {
+          log.debug(`  ⬆️  ${name} result (${Date.now() - startedAt}ms): ${formatForLog(result)}`);
+        }
+
         // Return result
         return {
           content: [
@@ -424,6 +455,16 @@ class NotebookLMMCPServer {
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         log.error(`❌ [MCP] Tool execution error: ${errorMessage}`);
+
+        // The failing call is the one worth having the full picture of: the
+        // arguments that produced it and the stack, which the MCP reply drops.
+        if (log.isDebug()) {
+          log.debug(`  ⬆️  ${name} threw after ${Date.now() - startedAt}ms`);
+          log.debug(`  ⬇️  ${name} args were: ${formatForLog(args)}`);
+          if (error instanceof Error && error.stack) {
+            log.debug(`  🧵 ${error.stack}`);
+          }
+        }
 
         return {
           content: [

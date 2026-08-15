@@ -27,6 +27,16 @@ export interface NotebookEntry {
 
   // Optional tags for organization
   tags?: string[]; // Custom tags for filtering
+
+  /**
+   * Titles of the notebook's sources, as scraped during a sync.
+   *
+   * Kept distinct from `topics`: a source title ("Agent SDK overview - Claude
+   * Docs") is a document name, not a topic. This is the raw material the
+   * caller distils `topics` from, and it keeps that material in the library
+   * so a re-read does not require another page load.
+   */
+  sources?: string[];
 }
 
 /**
@@ -64,6 +74,43 @@ export interface UpdateNotebookInput {
   use_cases?: string[];
   tags?: string[];
   url?: string; // Allow changing URL
+}
+
+/**
+ * A notebook scraped from the NotebookLM home page, as handed to
+ * `NotebookLibrary.syncNotebooks()`. Deliberately narrower than
+ * `DiscoveredNotebook` in `notebooklm/notebooks.ts` — the library only needs
+ * identity and a display name, not the scraping diagnostics.
+ */
+export interface DiscoveredNotebookInput {
+  url: string;
+  name: string;
+  /**
+   * NotebookLM's generated overview, scraped from the notebook page. Written
+   * to `description` on a new entry, and used to backfill an existing entry
+   * whose description is still empty — never to overwrite one the user wrote.
+   */
+  description?: string;
+  /** Titles of the notebook's sources, scraped from its page. */
+  sourceTitles?: string[];
+}
+
+/**
+ * Outcome of a `syncNotebooks()` run. Every discovered notebook lands in
+ * exactly one bucket, so `added + renamed + unchanged + skipped` accounts for
+ * the whole input.
+ */
+export interface SyncResult {
+  /** Newly registered notebooks. */
+  added: NotebookEntry[];
+  /** Already present, title changed on Google's side (only with updateNames). */
+  renamed: { id: string; from: string; to: string }[];
+  /** Already present, had an empty description that enrichment filled in. */
+  enriched: { id: string; name: string }[];
+  /** Already present, left untouched. */
+  unchanged: NotebookEntry[];
+  /** Could not be imported, with the reason why. */
+  skipped: { url: string; reason: string }[];
 }
 
 /**

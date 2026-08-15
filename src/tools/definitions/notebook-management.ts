@@ -79,6 +79,76 @@ export const notebookManagementTools: Tool[] = [
     },
   },
   {
+    name: "sync_notebooks",
+    description:
+      "Import every notebook on the signed-in Google account into the local " +
+      "library by reading the NotebookLM home page. Use this when " +
+      "`list_notebooks` comes back empty but the user says they have " +
+      "notebooks — the library is a LOCAL registry and starts out empty even " +
+      "when authentication is working.\n\n" +
+      "No share-link needed: this reads the account's own notebooks directly. " +
+      "Google's promotional 'Featured notebooks' are excluded.\n\n" +
+      "## Additive only\n" +
+      "Notebooks already registered are left untouched, and nothing is ever " +
+      "deleted — a notebook removed in NotebookLM stays in the library until " +
+      "`remove_notebook` is called.\n\n" +
+      "## Descriptions are filled in automatically\n" +
+      "Each notebook's own page is read for NotebookLM's generated summary " +
+      "(written to `description`) and its source titles (stored as " +
+      "`sources`). This costs one page load per notebook — expect the call to " +
+      "take a while on a large library — but spends NO query against the " +
+      "50/day free-tier cap. Only notebooks whose description is still empty " +
+      "are read; a description you wrote is never overwritten. Pass " +
+      "`enrich: false` to skip this and sync names/URLs only.\n\n" +
+      "## Follow-up is expected\n" +
+      "`topics` CANNOT be scraped — a source title ('Agent SDK overview - " +
+      "Claude Docs') is a document name, not a topic. After syncing, read " +
+      "each entry's `description` and `sources`, distil 3–5 real topics, and " +
+      "write them with `update_notebook`. Both fields drive " +
+      "`search_notebooks` and notebook routing, so entries without topics " +
+      "are dead weight for automatic notebook selection.\n\n" +
+      "Notebooks with no sources yet have no summary to scrape; they are " +
+      "reported in `enrichment_failed` and need a description from the user.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        update_names: {
+          type: "boolean",
+          description:
+            "Rename already-registered notebooks whose title changed in " +
+            "NotebookLM. Default false — renaming overwrites a name the user " +
+            "may have chosen deliberately.",
+        },
+        enrich: {
+          type: "boolean",
+          description:
+            "Read each notebook's page for its generated summary and source " +
+            "titles. Default true. Set false for a fast names-and-URLs-only " +
+            "sync — imported entries then have no description at all.",
+        },
+        dry_run: {
+          type: "boolean",
+          description:
+            "Report what would be imported without writing to the library. " +
+            "Skips enrichment, so it is fast. Default false.",
+        },
+        show_browser: {
+          type: "boolean",
+          description:
+            "Run with a visible browser window. Useful when a sign-in prompt " +
+            "is suspected. Default false.",
+        },
+      },
+    },
+    annotations: {
+      title: "Sync notebooks from NotebookLM",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
     name: "list_notebooks",
     description:
       "List every notebook in the local library with its metadata " +
