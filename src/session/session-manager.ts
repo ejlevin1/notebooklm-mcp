@@ -17,8 +17,13 @@ import { BrowserSession } from "./browser-session.js";
 import { SharedContextManager } from "./shared-context-manager.js";
 import { CONFIG, isNotebookLmUrl } from "../config.js";
 import { log } from "../utils/logger.js";
-import type { SessionInfo } from "../types.js";
-import { discoverNotebooks, type DiscoverNotebooksResult } from "../notebooklm/notebooks.js";
+import type { SessionInfo, ProgressCallback } from "../types.js";
+import {
+  discoverNotebooks,
+  scrapeNotebookDetails,
+  type DiscoverNotebooksResult,
+  type NotebookDetails,
+} from "../notebooklm/notebooks.js";
 import { randomBytes } from "crypto";
 
 /**
@@ -205,6 +210,57 @@ export class SessionManager {
         /* tab may already be gone if the context died */
       });
     }
+  }
+
+  /**
+   * Read each notebook's own page for the summary and source titles the home
+   * page does not carry.
+   *
+   * One page load per notebook, run sequentially in a SINGLE reused tab:
+   * opening N tabs at once against Google would both spike memory and look
+   * unlike a human driving one browser, which is the whole premise of the
+   * shared persistent context.
+   *
+   * A notebook that fails is recorded and skipped — one slow or broken page
+   * must not lose the metadata already gathered for the others.
+   */
+  async enrichNotebooks(
+    urls: string[],
+    onProgress?: ProgressCallback
+  ): Promise<Map<string, NotebookDetails>> {
+    const details = new Map<string, NotebookDetails>();
+    if (urls.length === 0) return details;
+
+    log.info(`📄 Enriching ${urls.length} notebook(s) from their own pages...`);
+
+    const context = await this.sharedContextManager.getOrCreateContext();
+    const page = await context.newPage();
+
+    try {
+      for (const [index, url] of urls.entries()) {
+        const position = `${index + 1}/${urls.length}`;
+        try {
+          log.info(`  [${position}] ${url}`);
+          await onProgress?.(`Reading notebook ${position}…`, index, urls.length);
+
+          await page.goto(url, {
+            waitUntil: "domcontentloaded",
+            timeout: CONFIG.browserTimeout,
+          });
+          details.set(url, await scrapeNotebookDetails(page));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          log.warning(`  ⚠️  [${position}] Enrichment failed, skipping: ${message}`);
+        }
+      }
+    } finally {
+      await page.close().catch(() => {
+        /* tab may already be gone if the context died */
+      });
+    }
+
+    log.success(`✅ Enriched ${details.size}/${urls.length} notebook(s)`);
+    return details;
   }
 
   /**

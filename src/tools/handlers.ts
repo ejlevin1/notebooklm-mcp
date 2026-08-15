@@ -638,31 +638,46 @@ export class ToolHandlers {
   /**
    * Handle sync_notebooks tool
    */
-  async handleSyncNotebooks(args: {
-    update_names?: boolean;
-    dry_run?: boolean;
-    show_browser?: boolean;
-  }): Promise<
+  async handleSyncNotebooks(
+    args: {
+      update_names?: boolean;
+      dry_run?: boolean;
+      show_browser?: boolean;
+      enrich?: boolean;
+    },
+    sendProgress?: ProgressCallback
+  ): Promise<
     ToolResult<{
       added: NotebookEntry[];
       renamed: { id: string; from: string; to: string }[];
+      enriched: { id: string; name: string }[];
       unchanged_count: number;
       skipped: { url: string; reason: string }[];
       featured_excluded: number;
+      enrichment_failed: string[];
       dry_run: boolean;
       next_step?: string;
     }>
   > {
+    // Enrichment costs one page load per notebook but NO query against the
+    // free tier's 50/day cap — only ask_question spends one. On by default.
+    const enrich = args.enrich ?? true;
+
     log.info(`🔧 [TOOL] sync_notebooks called`);
-    log.info(`  Dry run: ${args.dry_run ?? false}, update names: ${args.update_names ?? false}`);
+    log.info(
+      `  Dry run: ${args.dry_run ?? false}, update names: ${args.update_names ?? false}, ` +
+        `enrich: ${enrich}`
+    );
 
     try {
+      await sendProgress?.("Reading NotebookLM home page…");
       const discovered = await this.sessionManager.discoverNotebooks(
         args.show_browser ? false : undefined
       );
 
       if (args.dry_run) {
-        // Report against the current library without writing anything.
+        // Report against the current library without writing anything, and
+        // without the page loads enrichment would cost.
         const wouldAdd = discovered.own.filter((n) => !this.library.findByNotebookUuid(n.id));
         log.success(`✅ [TOOL] sync_notebooks dry run (${wouldAdd.length} would be added)`);
         return {
@@ -685,39 +700,85 @@ export class ToolHandlers {
                 }) as NotebookEntry
             ),
             renamed: [],
+            enriched: [],
             unchanged_count: discovered.own.length - wouldAdd.length,
             skipped: [],
             featured_excluded: discovered.featured.length,
+            enrichment_failed: [],
             dry_run: true,
           },
         };
       }
 
+      // Only read pages that will actually use the result: a notebook already
+      // carrying a description keeps it, so loading its page would be wasted
+      // time. New notebooks and description-less ones are the whole set.
+      const needsEnrichment = enrich
+        ? discovered.own.filter((n) => !this.library.findByNotebookUuid(n.id)?.description)
+        : [];
+
+      if (needsEnrichment.length > 0) {
+        await sendProgress?.(
+          `Reading ${needsEnrichment.length} notebook page(s) for descriptions…`,
+          0,
+          needsEnrichment.length
+        );
+      }
+
+      const details = await this.sessionManager.enrichNotebooks(
+        needsEnrichment.map((n) => n.url),
+        sendProgress
+      );
+
       const result = this.library.syncNotebooks(
-        discovered.own.map((n) => ({ url: n.url, name: n.name })),
+        discovered.own.map((n) => {
+          const detail = details.get(n.url);
+          return {
+            url: n.url,
+            name: n.name,
+            description: detail?.summary,
+            sourceTitles: detail?.sourceTitles,
+          };
+        }),
         { updateNames: args.update_names }
       );
 
+      // A page that failed to load, or a notebook with nothing in it — both
+      // leave the entry without a description, so say which and why rather
+      // than reporting a clean success.
+      const enrichmentFailed = needsEnrichment
+        .filter((n) => !details.get(n.url)?.summary)
+        .map(
+          (n) =>
+            `${n.name}${details.has(n.url) ? " (no summary yet — empty notebook?)" : " (page load failed)"}`
+        );
+
       log.success(
         `✅ [TOOL] sync_notebooks completed (${result.added.length} added, ` +
-          `${result.renamed.length} renamed)`
+          `${result.renamed.length} renamed, ${result.enriched.length} enriched)`
       );
+
+      // Descriptions can be scraped; topics cannot. A source title is a
+      // document name, not a topic, so the caller distils those.
+      const needTopics = [...result.added, ...result.enriched.map((e) => e.id)].length;
 
       return {
         success: true,
         data: {
           added: result.added,
           renamed: result.renamed,
+          enriched: result.enriched,
           unchanged_count: result.unchanged.length,
           skipped: result.skipped,
           featured_excluded: discovered.featured.length,
+          enrichment_failed: enrichmentFailed,
           dry_run: false,
-          // Imported entries have no description/topics — both are needed for
-          // search_notebooks and for routing questions to the right notebook.
           next_step:
-            result.added.length > 0
-              ? `${result.added.length} notebook(s) imported with empty description/topics. ` +
-                `Ask the user what each contains and fill them in with update_notebook.`
+            needTopics > 0
+              ? `Descriptions came from NotebookLM's own summaries. \`topics\` is still ` +
+                `empty and cannot be scraped — read each entry's \`sources\` list and ` +
+                `\`description\`, distil 3–5 topics, and write them with update_notebook. ` +
+                `Both fields drive search_notebooks and notebook routing.`
               : undefined,
         },
       };

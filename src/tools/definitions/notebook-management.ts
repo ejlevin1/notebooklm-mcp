@@ -92,12 +92,23 @@ export const notebookManagementTools: Tool[] = [
       "Notebooks already registered are left untouched, and nothing is ever " +
       "deleted — a notebook removed in NotebookLM stays in the library until " +
       "`remove_notebook` is called.\n\n" +
+      "## Descriptions are filled in automatically\n" +
+      "Each notebook's own page is read for NotebookLM's generated summary " +
+      "(written to `description`) and its source titles (stored as " +
+      "`sources`). This costs one page load per notebook — expect the call to " +
+      "take a while on a large library — but spends NO query against the " +
+      "50/day free-tier cap. Only notebooks whose description is still empty " +
+      "are read; a description you wrote is never overwritten. Pass " +
+      "`enrich: false` to skip this and sync names/URLs only.\n\n" +
       "## Follow-up is expected\n" +
-      "The home page carries no descriptions or topics, so imported entries " +
-      "have EMPTY `description`/`topics` and are tagged `synced`. Both fields " +
-      "drive `search_notebooks` and notebook routing, so after syncing, offer " +
-      "to fill them in with `update_notebook` — either from what the user " +
-      "tells you, or from what `ask_question` reports the notebook contains.",
+      "`topics` CANNOT be scraped — a source title ('Agent SDK overview - " +
+      "Claude Docs') is a document name, not a topic. After syncing, read " +
+      "each entry's `description` and `sources`, distil 3–5 real topics, and " +
+      "write them with `update_notebook`. Both fields drive " +
+      "`search_notebooks` and notebook routing, so entries without topics " +
+      "are dead weight for automatic notebook selection.\n\n" +
+      "Notebooks with no sources yet have no summary to scrape; they are " +
+      "reported in `enrichment_failed` and need a description from the user.",
     inputSchema: {
       type: "object",
       properties: {
@@ -108,10 +119,18 @@ export const notebookManagementTools: Tool[] = [
             "NotebookLM. Default false — renaming overwrites a name the user " +
             "may have chosen deliberately.",
         },
+        enrich: {
+          type: "boolean",
+          description:
+            "Read each notebook's page for its generated summary and source " +
+            "titles. Default true. Set false for a fast names-and-URLs-only " +
+            "sync — imported entries then have no description at all.",
+        },
         dry_run: {
           type: "boolean",
           description:
-            "Report what would be imported without writing to the library. " + "Default false.",
+            "Report what would be imported without writing to the library. " +
+            "Skips enrichment, so it is fast. Default false.",
         },
         show_browser: {
           type: "boolean",

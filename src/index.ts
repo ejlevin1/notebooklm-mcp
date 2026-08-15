@@ -282,7 +282,9 @@ class NotebookLMMCPServer {
                 update_names?: boolean;
                 dry_run?: boolean;
                 show_browser?: boolean;
-              }
+                enrich?: boolean;
+              },
+              sendProgress
             );
             break;
 

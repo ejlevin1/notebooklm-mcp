@@ -424,6 +424,40 @@ export const Selectors = {
       subtitleId: (id: string) => `project-${id}-subtitle`,
     },
 
+    /**
+     * Inside a single notebook, verified 2026-08. Used to enrich a synced
+     * library entry with metadata the home page does not carry.
+     *
+     * Reading these costs NOTHING against the free tier's 50 queries/day —
+     * only `ask_question` spends a query. That is the whole reason enrichment
+     * scrapes the page instead of asking the notebook to describe itself.
+     */
+    notebookPage: {
+      /**
+       * NotebookLM's own generated overview of the notebook, shown in the
+       * chat panel's empty state. A ready-made `description`.
+       *
+       * Absent on a notebook with no sources, and on one whose summary has
+       * not been generated yet — callers must treat "" as normal.
+       */
+      summary: ".notebook-summary .summary-content",
+      /**
+       * Source rows in the left panel. The row's own text is decorated with
+       * icon ligatures ("more_vert"), so the title is read from the stretched
+       * button's aria-label instead.
+       */
+      sourceButton: ".single-source-container .source-stretched-button",
+      /** "9 sources" in the notebook header. */
+      sourceCount: ".cover-subtitle-source-count",
+      /**
+       * The "Let's start your notebook…" panel shown when a notebook has no
+       * sources. Present ONLY on an empty notebook, so it is what lets
+       * enrichment give up immediately instead of waiting out the full
+       * source/summary timeouts on a notebook that will never have either.
+       */
+      zeroState: "chat-panel-zero-state .zero-state-container",
+    },
+
     cardMenuButton: [
       'button[aria-label*="menu" i]',
       'button[aria-label*="options" i]',

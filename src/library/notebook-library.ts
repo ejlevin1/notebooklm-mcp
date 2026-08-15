@@ -242,6 +242,7 @@ export class NotebookLibrary {
 
     const added: NotebookEntry[] = [];
     const renamed: { id: string; from: string; to: string }[] = [];
+    const enriched: { id: string; name: string }[] = [];
     const unchanged: NotebookEntry[] = [];
     const skipped: { url: string; reason: string }[] = [];
 
@@ -263,18 +264,40 @@ export class NotebookLibrary {
 
       if (existingIndex !== -1) {
         const existing = updated.notebooks[existingIndex];
+        let next = existing;
+        let touched = false;
+
         if (options.updateNames && entry.name && entry.name !== existing.name) {
-          updated.notebooks[existingIndex] = { ...existing, name: entry.name };
+          next = { ...next, name: entry.name };
           renamed.push({ id: existing.id, from: existing.name, to: entry.name });
+          touched = true;
+        }
+
+        // Backfill ONLY what is still empty. A description the user wrote
+        // beats NotebookLM's generated one, and silently replacing it would
+        // discard the better text on every sync.
+        if (entry.description && !existing.description) {
+          next = { ...next, description: entry.description };
+          enriched.push({ id: existing.id, name: next.name });
+          touched = true;
+        }
+        if (entry.sourceTitles?.length && !existing.sources?.length) {
+          next = { ...next, sources: entry.sourceTitles };
+          touched = true;
+        }
+
+        if (touched) {
+          updated.notebooks[existingIndex] = next;
         } else {
           unchanged.push(existing);
         }
         continue;
       }
 
-      // New notebook. `description`/`topics` do not exist anywhere on the home
-      // page, so they start empty and the caller is expected to fill them in —
-      // search_notebooks and ask_question's routing both rely on them.
+      // New notebook. `description` comes from the notebook's own generated
+      // summary when enrichment ran; `topics` never does — a source title is a
+      // document name, not a topic — so the caller distils those from
+      // `sources` and writes them back with update_notebook.
       const name = entry.name || `Notebook ${uuid.slice(0, 8)}`;
       const id = this.generateIdAmong(name, updated.notebooks);
       const now = new Date().toISOString();
@@ -282,7 +305,7 @@ export class NotebookLibrary {
         id,
         url: entry.url,
         name,
-        description: "",
+        description: entry.description || "",
         topics: [],
         content_types: [],
         use_cases: [],
@@ -290,6 +313,7 @@ export class NotebookLibrary {
         last_used: now,
         use_count: 0,
         tags: ["synced"],
+        ...(entry.sourceTitles?.length ? { sources: entry.sourceTitles } : {}),
       };
 
       updated.notebooks.push(notebook);
@@ -300,7 +324,7 @@ export class NotebookLibrary {
       updated.active_notebook_id = updated.notebooks[0].id;
     }
 
-    if (added.length > 0 || renamed.length > 0) {
+    if (added.length > 0 || renamed.length > 0 || enriched.length > 0) {
       this.saveLibrary(updated);
     } else {
       log.info("  ℹ️  Nothing to write — library already matches");
@@ -308,10 +332,11 @@ export class NotebookLibrary {
 
     log.success(
       `✅ Sync complete: ${added.length} added, ${renamed.length} renamed, ` +
-        `${unchanged.length} unchanged, ${skipped.length} skipped`
+        `${enriched.length} enriched, ${unchanged.length} unchanged, ` +
+        `${skipped.length} skipped`
     );
 
-    return { added, renamed, unchanged, skipped };
+    return { added, renamed, enriched, unchanged, skipped };
   }
 
   /**

@@ -37,6 +37,23 @@ export interface DiscoveredNotebook {
   sourceCount: number | null;
 }
 
+/**
+ * Metadata scraped from inside a single notebook, to fill in what the home
+ * page cannot supply.
+ */
+export interface NotebookDetails {
+  /**
+   * NotebookLM's generated overview of the notebook. Empty when the notebook
+   * has no sources, or when the summary has not been generated yet — both are
+   * normal states, not failures.
+   */
+  summary: string;
+  /** Titles of the notebook's sources, in panel order. */
+  sourceTitles: string[];
+  /** True when the notebook has no sources at all — nothing to describe. */
+  isEmpty: boolean;
+}
+
 export interface DiscoverNotebooksResult {
   /** Notebooks the account owns — the only ones worth importing. */
   own: DiscoveredNotebook[];
@@ -49,6 +66,15 @@ export interface DiscoverNotebooksResult {
  * RPC after first paint, so a `domcontentloaded` navigation is not enough.
  */
 const GRID_TIMEOUT_MS = 15000;
+
+/**
+ * How long to wait for a notebook's own page to render its summary/source
+ * panel. Generous because this runs once per notebook during a sync.
+ */
+const DETAIL_TIMEOUT_MS = 20000;
+
+/** Longest `description` written from a scraped summary. */
+const MAX_DESCRIPTION_LENGTH = 1200;
 
 /**
  * Strip the trailing emoji the card appends via a second aria-labelledby
@@ -179,4 +205,75 @@ export async function discoverNotebooks(page: Page): Promise<DiscoverNotebooksRe
   }
 
   return { own, featured };
+}
+
+/**
+ * Read a single notebook's page for the metadata the home page lacks.
+ *
+ * The page must already be ON that notebook. Costs no query against the free
+ * tier — only `ask_question` spends one, which is why enrichment reads the
+ * page rather than asking the notebook to describe itself.
+ *
+ * Never throws for an empty or still-generating notebook: both come back as
+ * empty strings/arrays, which is a legitimate result rather than a failure.
+ */
+export async function scrapeNotebookDetails(page: Page): Promise<NotebookDetails> {
+  const detail = Selectors.notebooks.notebookPage;
+
+  // Race the source panel against the empty-notebook panel: whichever renders
+  // first tells us which kind of notebook this is. Waiting only on the source
+  // rows would burn the full timeout on every empty notebook — measured at 29s
+  // versus ~3s for a populated one.
+  await page
+    .waitForSelector(`${detail.sourceButton}, ${detail.zeroState}`, {
+      timeout: DETAIL_TIMEOUT_MS,
+      state: "attached",
+    })
+    .catch(() => {
+      log.info("  ℹ️  Neither source rows nor the empty-state panel rendered");
+    });
+
+  const isZeroState = (await page.$(detail.zeroState)) !== null;
+
+  if (isZeroState) {
+    // No sources means no summary will ever appear; skip that wait entirely.
+    log.info("  ℹ️  Notebook is empty — nothing to enrich");
+    return { summary: "", sourceTitles: [], isEmpty: true };
+  }
+
+  // The summary is generated after the sources load, so give it its own
+  // (shorter) wait rather than assuming it is present once sources are.
+  await page.waitForSelector(detail.summary, { timeout: 8000, state: "attached" }).catch(() => {
+    log.info("  ℹ️  No generated summary on this notebook");
+  });
+
+  const result = await page.evaluate(
+    ({ summary, sourceButton }: { summary: string; sourceButton: string }) => {
+      const summaryEl = document.querySelector(summary);
+      const sourceTitles = Array.from(document.querySelectorAll(sourceButton))
+        .map((el) => (el.getAttribute("aria-label") || "").trim())
+        .filter(Boolean);
+
+      return {
+        summary: (summaryEl?.textContent || "").replace(/\s+/g, " ").trim(),
+        // The panel renders each source more than once (row, tooltip host,
+        // a11y label), so identical titles collapse to one.
+        sourceTitles: [...new Set(sourceTitles)],
+      };
+    },
+    { summary: detail.summary, sourceButton: detail.sourceButton }
+  );
+
+  const details: NotebookDetails = {
+    summary: result.summary.slice(0, MAX_DESCRIPTION_LENGTH),
+    sourceTitles: result.sourceTitles,
+    isEmpty: result.sourceTitles.length === 0 && result.summary === "",
+  };
+
+  log.info(
+    `  📄 Details: ${details.sourceTitles.length} source(s), ` +
+      `summary ${details.summary ? `${details.summary.length} chars` : "absent"}`
+  );
+
+  return details;
 }

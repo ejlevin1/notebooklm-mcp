@@ -165,6 +165,64 @@ test("imported entries start with empty description/topics and a synced tag", ()
   assert.ok(added[0].tags?.includes("synced"));
 });
 
+test("a scraped summary becomes the description on import", () => {
+  const library = freshLibrary();
+
+  const { added } = library.syncNotebooks([
+    {
+      url: url(UUID_A),
+      name: "Claude Code Manual",
+      description: "The provided sources offer a comprehensive guide to Claude Code.",
+      sourceTitles: ["Agent SDK overview", "CLI reference"],
+    },
+  ]);
+
+  assert.match(added[0].description, /comprehensive guide to Claude Code/);
+  // Source titles are document names, NOT topics — they must not leak in.
+  assert.deepEqual(added[0].topics, []);
+  assert.deepEqual(added[0].sources, ["Agent SDK overview", "CLI reference"]);
+});
+
+test("enrichment backfills an entry whose description is empty", () => {
+  const library = freshLibrary();
+  library.syncNotebooks([{ url: url(UUID_A), name: "Claude Code Manual" }]);
+
+  const result = library.syncNotebooks([
+    { url: url(UUID_A), name: "Claude Code Manual", description: "Generated summary." },
+  ]);
+
+  assert.equal(result.enriched.length, 1);
+  assert.equal(result.added.length, 0);
+  assert.equal(library.listNotebooks()[0].description, "Generated summary.");
+});
+
+test("enrichment never overwrites a description the user wrote", () => {
+  const library = freshLibrary();
+  const { added } = library.syncNotebooks([{ url: url(UUID_A), name: "Claude Code Manual" }]);
+  library.updateNotebook({ id: added[0].id, description: "My own careful wording" });
+
+  const result = library.syncNotebooks([
+    { url: url(UUID_A), name: "Claude Code Manual", description: "Google's generated summary." },
+  ]);
+
+  assert.equal(result.enriched.length, 0);
+  assert.equal(library.listNotebooks()[0].description, "My own careful wording");
+});
+
+test("an empty notebook yields no description and stays importable", () => {
+  const library = freshLibrary();
+
+  // A notebook with no sources has no summary to scrape — normal, not a
+  // failure. It must still be registered so the user can add sources to it.
+  const { added } = library.syncNotebooks([
+    { url: url(UUID_A), name: "Untitled notebook", description: "", sourceTitles: [] },
+  ]);
+
+  assert.equal(added.length, 1);
+  assert.equal(added[0].description, "");
+  assert.equal(added[0].sources, undefined);
+});
+
 test("extractNotebookUuid accepts real notebook URLs and rejects the rest", () => {
   assert.equal(extractNotebookUuid(url(UUID_A)), UUID_A);
   assert.equal(extractNotebookUuid(url(UUID_A.toUpperCase())), UUID_A);
