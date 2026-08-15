@@ -34,7 +34,7 @@ import type { ProgressCallback } from "../types.js";
 /**
  * Critical cookie names for Google authentication
  */
-const CRITICAL_COOKIE_NAMES = [
+export const CRITICAL_COOKIE_NAMES = [
   "SID",
   "HSID",
   "SSID", // Google session

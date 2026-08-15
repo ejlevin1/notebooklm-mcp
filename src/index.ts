@@ -46,6 +46,7 @@ import { CliHandler } from "./utils/cli-handler.js";
 import { CONFIG, ensureDirectories } from "./config.js";
 import { startHttpTransport } from "./transport/http.js";
 import { log } from "./utils/logger.js";
+import { formatForLog } from "./utils/redact.js";
 
 /**
  * Server-level instructions consumed by MCP clients during initialization.
@@ -226,6 +227,14 @@ class NotebookLMMCPServer {
       log.info(`🔧 [MCP] Tool call: ${name}`);
       if (progressToken) {
         log.info(`  📊 Progress token: ${progressToken}`);
+      }
+
+      // Full arguments, once, centrally — individual handlers only log the
+      // couple of fields they happen to care about. Redacted and truncated:
+      // stderr is commonly persisted to disk by MCP clients.
+      const startedAt = Date.now();
+      if (log.isDebug()) {
+        log.debug(`  ⬇️  ${name} args: ${formatForLog(args)}`);
       }
 
       // Create progress callback function
@@ -430,6 +439,10 @@ class NotebookLMMCPServer {
             };
         }
 
+        if (log.isDebug()) {
+          log.debug(`  ⬆️  ${name} result (${Date.now() - startedAt}ms): ${formatForLog(result)}`);
+        }
+
         // Return result
         return {
           content: [
@@ -442,6 +455,16 @@ class NotebookLMMCPServer {
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         log.error(`❌ [MCP] Tool execution error: ${errorMessage}`);
+
+        // The failing call is the one worth having the full picture of: the
+        // arguments that produced it and the stack, which the MCP reply drops.
+        if (log.isDebug()) {
+          log.debug(`  ⬆️  ${name} threw after ${Date.now() - startedAt}ms`);
+          log.debug(`  ⬇️  ${name} args were: ${formatForLog(args)}`);
+          if (error instanceof Error && error.stack) {
+            log.debug(`  🧵 ${error.stack}`);
+          }
+        }
 
         return {
           content: [
