@@ -636,6 +636,102 @@ export class ToolHandlers {
   }
 
   /**
+   * Handle sync_notebooks tool
+   */
+  async handleSyncNotebooks(args: {
+    update_names?: boolean;
+    dry_run?: boolean;
+    show_browser?: boolean;
+  }): Promise<
+    ToolResult<{
+      added: NotebookEntry[];
+      renamed: { id: string; from: string; to: string }[];
+      unchanged_count: number;
+      skipped: { url: string; reason: string }[];
+      featured_excluded: number;
+      dry_run: boolean;
+      next_step?: string;
+    }>
+  > {
+    log.info(`🔧 [TOOL] sync_notebooks called`);
+    log.info(`  Dry run: ${args.dry_run ?? false}, update names: ${args.update_names ?? false}`);
+
+    try {
+      const discovered = await this.sessionManager.discoverNotebooks(
+        args.show_browser ? false : undefined
+      );
+
+      if (args.dry_run) {
+        // Report against the current library without writing anything.
+        const wouldAdd = discovered.own.filter((n) => !this.library.findByNotebookUuid(n.id));
+        log.success(`✅ [TOOL] sync_notebooks dry run (${wouldAdd.length} would be added)`);
+        return {
+          success: true,
+          data: {
+            added: wouldAdd.map(
+              (n) =>
+                ({
+                  id: "(not yet assigned)",
+                  url: n.url,
+                  name: n.name,
+                  description: "",
+                  topics: [],
+                  content_types: [],
+                  use_cases: [],
+                  added_at: "",
+                  last_used: "",
+                  use_count: 0,
+                  tags: ["synced"],
+                }) as NotebookEntry
+            ),
+            renamed: [],
+            unchanged_count: discovered.own.length - wouldAdd.length,
+            skipped: [],
+            featured_excluded: discovered.featured.length,
+            dry_run: true,
+          },
+        };
+      }
+
+      const result = this.library.syncNotebooks(
+        discovered.own.map((n) => ({ url: n.url, name: n.name })),
+        { updateNames: args.update_names }
+      );
+
+      log.success(
+        `✅ [TOOL] sync_notebooks completed (${result.added.length} added, ` +
+          `${result.renamed.length} renamed)`
+      );
+
+      return {
+        success: true,
+        data: {
+          added: result.added,
+          renamed: result.renamed,
+          unchanged_count: result.unchanged.length,
+          skipped: result.skipped,
+          featured_excluded: discovered.featured.length,
+          dry_run: false,
+          // Imported entries have no description/topics — both are needed for
+          // search_notebooks and for routing questions to the right notebook.
+          next_step:
+            result.added.length > 0
+              ? `${result.added.length} notebook(s) imported with empty description/topics. ` +
+                `Ask the user what each contains and fill them in with update_notebook.`
+              : undefined,
+        },
+      };
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      log.error(`❌ [TOOL] sync_notebooks failed: ${errorMessage}`);
+      return {
+        success: false,
+        error: errorMessage,
+      };
+    }
+  }
+
+  /**
    * Handle list_notebooks tool
    */
   async handleListNotebooks(): Promise<ToolResult<{ notebooks: NotebookEntry[] }>> {

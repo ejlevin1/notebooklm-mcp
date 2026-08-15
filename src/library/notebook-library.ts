@@ -8,7 +8,7 @@
 
 import fs from "fs";
 import path from "path";
-import { CONFIG } from "../config.js";
+import { CONFIG, extractNotebookUuid } from "../config.js";
 import { log } from "../utils/logger.js";
 import type {
   NotebookEntry,
@@ -16,14 +16,23 @@ import type {
   AddNotebookInput,
   UpdateNotebookInput,
   LibraryStats,
+  DiscoveredNotebookInput,
+  SyncResult,
 } from "./types.js";
 
 export class NotebookLibrary {
   private libraryPath: string;
   private library: Library;
 
-  constructor() {
-    this.libraryPath = path.join(CONFIG.dataDir, "library.json");
+  /**
+   * @param libraryPath override the on-disk location. Defaults to
+   *   `<dataDir>/library.json`. `env-paths` resolves dataDir to a real user
+   *   directory on every platform (and ignores XDG_DATA_HOME on macOS), so
+   *   tests MUST pass an explicit path or they will read and write the user's
+   *   actual library.
+   */
+  constructor(libraryPath?: string) {
+    this.libraryPath = libraryPath ?? path.join(CONFIG.dataDir, "library.json");
     this.library = this.loadLibrary();
 
     log.info("📚 NotebookLibrary initialized");
@@ -116,16 +125,28 @@ export class NotebookLibrary {
    * Generate a unique ID from a string (slug format)
    */
   private generateId(name: string): string {
-    const base = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .substring(0, 30);
+    return this.generateIdAmong(name, this.library.notebooks);
+  }
+
+  /**
+   * Slug-generate an id unique within `existing`.
+   *
+   * Sync needs to mint several ids against a pending list that is not yet
+   * saved — checking uniqueness against `this.library` alone would happily
+   * hand out the same slug twice in one batch.
+   */
+  private generateIdAmong(name: string, existing: NotebookEntry[]): string {
+    const base =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .substring(0, 30) || "notebook";
 
     // Ensure uniqueness
     let id = base;
     let counter = 1;
-    while (this.library.notebooks.some((n) => n.id === id)) {
+    while (existing.some((n) => n.id === id)) {
       id = `${base}-${counter}`;
       counter++;
     }
@@ -187,6 +208,110 @@ export class NotebookLibrary {
    */
   getNotebook(id: string): NotebookEntry | null {
     return this.library.notebooks.find((n) => n.id === id) || null;
+  }
+
+  /**
+   * Find a library entry by the NotebookLM notebook uuid embedded in its URL.
+   *
+   * Library ids are name-derived slugs, so they cannot be matched against a
+   * scraped notebook. The uuid is the only stable identity, and it survives a
+   * rename on Google's side or a `?authuser=N` suffix on the URL.
+   */
+  findByNotebookUuid(uuid: string): NotebookEntry | null {
+    const needle = uuid.toLowerCase();
+    return this.library.notebooks.find((n) => extractNotebookUuid(n.url) === needle) || null;
+  }
+
+  /**
+   * Merge scraped notebooks into the library.
+   *
+   * Additive and non-destructive by design: entries already present are left
+   * alone (beyond an optional rename), and notebooks that have disappeared
+   * from NotebookLM are NOT removed — a scrape that silently under-reports
+   * would otherwise wipe curated `description`/`topics` metadata that cannot
+   * be recovered from the page.
+   *
+   * @param discovered notebooks scraped from the home page
+   * @param options.updateNames rename existing entries when the title changed
+   */
+  syncNotebooks(
+    discovered: DiscoveredNotebookInput[],
+    options: { updateNames?: boolean } = {}
+  ): SyncResult {
+    log.info(`🔄 Syncing ${discovered.length} discovered notebook(s) into library...`);
+
+    const added: NotebookEntry[] = [];
+    const renamed: { id: string; from: string; to: string }[] = [];
+    const unchanged: NotebookEntry[] = [];
+    const skipped: { url: string; reason: string }[] = [];
+
+    // Work on a copy so a failed save cannot leave the in-memory library
+    // half-updated.
+    const updated: Library = {
+      ...this.library,
+      notebooks: [...this.library.notebooks],
+    };
+
+    for (const entry of discovered) {
+      const uuid = extractNotebookUuid(entry.url);
+      if (!uuid) {
+        skipped.push({ url: entry.url, reason: "no notebook uuid in URL" });
+        continue;
+      }
+
+      const existingIndex = updated.notebooks.findIndex((n) => extractNotebookUuid(n.url) === uuid);
+
+      if (existingIndex !== -1) {
+        const existing = updated.notebooks[existingIndex];
+        if (options.updateNames && entry.name && entry.name !== existing.name) {
+          updated.notebooks[existingIndex] = { ...existing, name: entry.name };
+          renamed.push({ id: existing.id, from: existing.name, to: entry.name });
+        } else {
+          unchanged.push(existing);
+        }
+        continue;
+      }
+
+      // New notebook. `description`/`topics` do not exist anywhere on the home
+      // page, so they start empty and the caller is expected to fill them in —
+      // search_notebooks and ask_question's routing both rely on them.
+      const name = entry.name || `Notebook ${uuid.slice(0, 8)}`;
+      const id = this.generateIdAmong(name, updated.notebooks);
+      const now = new Date().toISOString();
+      const notebook: NotebookEntry = {
+        id,
+        url: entry.url,
+        name,
+        description: "",
+        topics: [],
+        content_types: [],
+        use_cases: [],
+        added_at: now,
+        last_used: now,
+        use_count: 0,
+        tags: ["synced"],
+      };
+
+      updated.notebooks.push(notebook);
+      added.push(notebook);
+    }
+
+    if (updated.notebooks.length > 0 && !updated.active_notebook_id) {
+      updated.active_notebook_id = updated.notebooks[0].id;
+    }
+
+    if (added.length > 0 || renamed.length > 0) {
+      this.saveLibrary(updated);
+    } else {
+      log.info("  ℹ️  Nothing to write — library already matches");
+    }
+
+    log.success(
+      `✅ Sync complete: ${added.length} added, ${renamed.length} renamed, ` +
+        `${unchanged.length} unchanged, ${skipped.length} skipped`
+    );
+
+    return { added, renamed, unchanged, skipped };
   }
 
   /**

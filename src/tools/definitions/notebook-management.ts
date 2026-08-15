@@ -79,6 +79,57 @@ export const notebookManagementTools: Tool[] = [
     },
   },
   {
+    name: "sync_notebooks",
+    description:
+      "Import every notebook on the signed-in Google account into the local " +
+      "library by reading the NotebookLM home page. Use this when " +
+      "`list_notebooks` comes back empty but the user says they have " +
+      "notebooks — the library is a LOCAL registry and starts out empty even " +
+      "when authentication is working.\n\n" +
+      "No share-link needed: this reads the account's own notebooks directly. " +
+      "Google's promotional 'Featured notebooks' are excluded.\n\n" +
+      "## Additive only\n" +
+      "Notebooks already registered are left untouched, and nothing is ever " +
+      "deleted — a notebook removed in NotebookLM stays in the library until " +
+      "`remove_notebook` is called.\n\n" +
+      "## Follow-up is expected\n" +
+      "The home page carries no descriptions or topics, so imported entries " +
+      "have EMPTY `description`/`topics` and are tagged `synced`. Both fields " +
+      "drive `search_notebooks` and notebook routing, so after syncing, offer " +
+      "to fill them in with `update_notebook` — either from what the user " +
+      "tells you, or from what `ask_question` reports the notebook contains.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        update_names: {
+          type: "boolean",
+          description:
+            "Rename already-registered notebooks whose title changed in " +
+            "NotebookLM. Default false — renaming overwrites a name the user " +
+            "may have chosen deliberately.",
+        },
+        dry_run: {
+          type: "boolean",
+          description:
+            "Report what would be imported without writing to the library. " + "Default false.",
+        },
+        show_browser: {
+          type: "boolean",
+          description:
+            "Run with a visible browser window. Useful when a sign-in prompt " +
+            "is suspected. Default false.",
+        },
+      },
+    },
+    annotations: {
+      title: "Sync notebooks from NotebookLM",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+  },
+  {
     name: "list_notebooks",
     description:
       "List every notebook in the local library with its metadata " +

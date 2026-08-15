@@ -67,6 +67,33 @@ export interface UpdateNotebookInput {
 }
 
 /**
+ * A notebook scraped from the NotebookLM home page, as handed to
+ * `NotebookLibrary.syncNotebooks()`. Deliberately narrower than
+ * `DiscoveredNotebook` in `notebooklm/notebooks.ts` — the library only needs
+ * identity and a display name, not the scraping diagnostics.
+ */
+export interface DiscoveredNotebookInput {
+  url: string;
+  name: string;
+}
+
+/**
+ * Outcome of a `syncNotebooks()` run. Every discovered notebook lands in
+ * exactly one bucket, so `added + renamed + unchanged + skipped` accounts for
+ * the whole input.
+ */
+export interface SyncResult {
+  /** Newly registered notebooks. */
+  added: NotebookEntry[];
+  /** Already present, title changed on Google's side (only with updateNames). */
+  renamed: { id: string; from: string; to: string }[];
+  /** Already present, left untouched. */
+  unchanged: NotebookEntry[];
+  /** Could not be imported, with the reason why. */
+  skipped: { url: string; reason: string }[];
+}
+
+/**
  * Statistics about library usage
  */
 export interface LibraryStats {

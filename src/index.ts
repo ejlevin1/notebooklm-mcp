@@ -66,11 +66,17 @@ sources, ingest sources, generate Audio Overviews).
 
 1. \`get_health\` → if \`authenticated=false\`, run \`setup_auth\` (opens
    a browser tab — user logs in once, cookies persist).
-2. \`add_notebook\` to register a NotebookLM share-URL into the local
-   library (the user must provide the URL — see add_notebook for the link
-   workflow). Optionally \`select_notebook\` to make it the default.
+2. \`sync_notebooks\` to import every notebook already on the account —
+   no URLs needed. Or \`add_notebook\` to register a single NotebookLM
+   share-URL the user supplies. Optionally \`select_notebook\` to make one
+   the default.
 3. \`ask_question\` — start asking. Save the returned \`session_id\` and
    reuse it for follow-up questions to keep context.
+
+The library is a LOCAL registry, separate from the Google account: it
+starts EMPTY even when auth is working, so \`list_notebooks\` returning
+nothing means "nothing registered yet", not "not signed in". Run
+\`sync_notebooks\` (or \`add_notebook\`) to populate it.
 
 ## Notebook ID flow
 
@@ -266,6 +272,16 @@ class NotebookLMMCPServer {
                 content_types?: string[];
                 use_cases?: string[];
                 tags?: string[];
+              }
+            );
+            break;
+
+          case "sync_notebooks":
+            result = await this.toolHandlers.handleSyncNotebooks(
+              args as {
+                update_names?: boolean;
+                dry_run?: boolean;
+                show_browser?: boolean;
               }
             );
             break;

@@ -15,10 +15,17 @@
 import type { AuthManager } from "../auth/auth-manager.js";
 import { BrowserSession } from "./browser-session.js";
 import { SharedContextManager } from "./shared-context-manager.js";
-import { CONFIG } from "../config.js";
+import { CONFIG, isNotebookLmUrl } from "../config.js";
 import { log } from "../utils/logger.js";
 import type { SessionInfo } from "../types.js";
+import { discoverNotebooks, type DiscoverNotebooksResult } from "../notebooklm/notebooks.js";
 import { randomBytes } from "crypto";
+
+/**
+ * Home page listing every notebook on the account. `notebooklm.google.com`
+ * 302s here since the 2026-07 rebrand.
+ */
+const NOTEBOOKLM_HOME_URL = "https://notebook.google.com/";
 
 export class SessionManager {
   private authManager: AuthManager;
@@ -159,6 +166,45 @@ export class SessionManager {
    */
   getSession(sessionId: string): BrowserSession | null {
     return this.sessions.get(sessionId) || null;
+  }
+
+  /**
+   * Scrape the NotebookLM home page for the notebooks this account owns.
+   *
+   * Deliberately NOT a BrowserSession: a session is bound to one notebook URL
+   * and waits for the chat input to appear, neither of which applies to the
+   * home page. This opens a short-lived tab in the same shared (persistent)
+   * context so the fingerprint and cookies stay identical, then closes it.
+   */
+  async discoverNotebooks(overrideHeadless?: boolean): Promise<DiscoverNotebooksResult> {
+    log.info("🔍 Discovering notebooks from NotebookLM home page...");
+
+    const context = await this.sharedContextManager.getOrCreateContext(overrideHeadless);
+    const page = await context.newPage();
+
+    try {
+      log.info(`  🌐 Navigating to: ${NOTEBOOKLM_HOME_URL}`);
+      await page.goto(NOTEBOOKLM_HOME_URL, {
+        waitUntil: "domcontentloaded",
+        timeout: CONFIG.browserTimeout,
+      });
+
+      // An unauthenticated visit 302s to /login?continue=… — same host, so a
+      // hostname check alone would pass. isNotebookLmUrl() excludes /login.
+      const landedOn = page.url();
+      if (!isNotebookLmUrl(landedOn)) {
+        throw new Error(
+          `Not authenticated — NotebookLM redirected to ${landedOn}. ` +
+            `Run setup_auth (or re_auth) and try again.`
+        );
+      }
+
+      return await discoverNotebooks(page);
+    } finally {
+      await page.close().catch(() => {
+        /* tab may already be gone if the context died */
+      });
+    }
   }
 
   /**
