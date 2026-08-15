@@ -132,14 +132,38 @@ For synchronous behaviour pass \`wait_for_completion: true\` to
  * arguments object. The SDK types arguments as `Record<string, unknown>`,
  * so we narrow defensively.
  */
-function extractProgressToken(
-  args: Record<string, unknown> | undefined
-): string | number | undefined {
-  if (!args || typeof args !== "object") return undefined;
-  const meta = (args as { _meta?: unknown })._meta;
-  if (!meta || typeof meta !== "object") return undefined;
-  const token = (meta as { progressToken?: unknown }).progressToken;
-  return typeof token === "string" || typeof token === "number" ? token : undefined;
+/**
+ * Pull the progress token out of a `tools/call` request.
+ *
+ * The spec puts it in `params._meta.progressToken` — a SIBLING of `name` and
+ * `arguments`, not inside the arguments object:
+ *
+ *   { "method": "tools/call",
+ *     "params": { "name": "…", "arguments": {…},
+ *                 "_meta": { "progressToken": "abc123" } } }
+ *
+ * This previously read `arguments._meta`, which no compliant client populates,
+ * so the server never emitted a single progress notification no matter how
+ * many `sendProgress` calls the handlers made. The arguments location is still
+ * accepted as a fallback for any client that puts it there.
+ *
+ * This matters beyond cosmetics: progress notifications are the only standard
+ * way to keep a client's request-timeout clock alive on a slow tool (see
+ * MCP_TOOL_TIMEOUT.md), so losing the token turns a long answer into a
+ * client-side timeout.
+ */
+function extractProgressToken(params: unknown): string | number | undefined {
+  if (!params || typeof params !== "object") return undefined;
+
+  const readToken = (source: unknown): string | number | undefined => {
+    if (!source || typeof source !== "object") return undefined;
+    const meta = (source as { _meta?: unknown })._meta;
+    if (!meta || typeof meta !== "object") return undefined;
+    const token = (meta as { progressToken?: unknown }).progressToken;
+    return typeof token === "string" || typeof token === "number" ? token : undefined;
+  };
+
+  return readToken(params) ?? readToken((params as { arguments?: unknown }).arguments);
 }
 
 /**
@@ -222,7 +246,7 @@ class NotebookLMMCPServer {
     // Handle tool calls
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: args } = request.params;
-      const progressToken = extractProgressToken(args);
+      const progressToken = extractProgressToken(request.params);
 
       log.info(`🔧 [MCP] Tool call: ${name}`);
       if (progressToken) {
