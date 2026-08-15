@@ -505,6 +505,10 @@ export class BrowserSession {
         timeoutMs: CONFIG.answerTimeoutMs,
         pollIntervalMs: 750,
         ignoreTexts: existingResponses,
+        // Keeps the client's request-timeout clock alive for the whole wait.
+        // Without it the server announced "waiting…" once and then went
+        // silent for minutes, which a client cannot tell apart from a hang.
+        onProgress: sendProgress,
       });
 
       if (!answer) {

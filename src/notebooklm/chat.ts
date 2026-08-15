@@ -25,6 +25,7 @@
 import type { Page } from "patchright";
 import { Selectors, REASONING_HEADERS } from "./selectors.js";
 import { isRecoverable, pageIsAlive, safeSleep } from "../browser/watchdog.js";
+import type { ProgressCallback } from "../types.js";
 
 /**
  * Loading-state phrases NotebookLM streams into the answer container before
@@ -283,6 +284,27 @@ export interface AskOptions {
    * gate.
    */
   gateExtraPolls?: number;
+  /**
+   * Heartbeat emitted while waiting for the answer.
+   *
+   * MCP has no way for a server to publish "this tool is slow": tool
+   * annotations carry no duration field. The only standard lever is
+   * `notifications/progress` — clients MAY reset their request-timeout clock
+   * when one arrives (spec, Basic > Lifecycle > Timeouts). A tool that goes
+   * silent for minutes gives the client nothing to reset, so a legitimate
+   * long answer looks indistinguishable from a hung server.
+   *
+   * Note the client still SHOULD enforce a maximum timeout regardless of
+   * progress, so this buys patience, not immortality — `timeoutMs` remains
+   * the server-side ceiling.
+   */
+  onProgress?: ProgressCallback;
+  /**
+   * Minimum gap between heartbeats. Default 5000 ms — frequent enough to keep
+   * a client's idle timer alive, sparse enough not to spam the transport at
+   * the 750 ms poll cadence.
+   */
+  progressIntervalMs?: number;
 }
 
 /**
@@ -305,6 +327,61 @@ export async function snapshotPriorAnswers(page: Page): Promise<string[]> {
  * throws on UI hiccups — failure surfaces as `null` so the caller can decide
  * how to recover (retry vs. report error to the user).
  */
+/**
+ * Build the rate-limited progress heartbeat used while waiting for an answer.
+ *
+ * Extracted from the poll loop so the contract is testable without a live
+ * browser: throttling, the elapsed/total figures, and — most importantly —
+ * the guarantee that a failing notification channel can never propagate an
+ * error into the answer wait.
+ *
+ * @param now injectable clock, so tests do not depend on wall time
+ */
+export function createProgressHeartbeat(options: {
+  onProgress?: ProgressCallback;
+  intervalMs: number;
+  timeoutMs: number;
+  now?: () => number;
+}): (state: string) => Promise<void> {
+  const { onProgress, intervalMs, timeoutMs, now = Date.now } = options;
+
+  const startedAt = now();
+  let lastProgressAt = startedAt;
+
+  return async (state: string): Promise<void> => {
+    if (!onProgress) return;
+
+    const current = now();
+    if (current - lastProgressAt < intervalMs) return;
+    lastProgressAt = current;
+
+    // Seconds elapsed against the server-side ceiling, so a client rendering a
+    // bar shows something meaningful rather than a spinner of unknown length.
+    const elapsedSeconds = Math.round((current - startedAt) / 1000);
+    try {
+      await onProgress(
+        `${state} — ${elapsedSeconds}s elapsed`,
+        elapsedSeconds,
+        Math.round(timeoutMs / 1000)
+      );
+    } catch {
+      /* notification failed; the answer is still worth waiting for */
+    }
+  };
+}
+
+/**
+ * Human-readable description of what the answer wait is currently blocked on,
+ * for the progress heartbeat. Purely cosmetic — it never affects control flow.
+ */
+export function describeWaitState(latest: LatestAnswer, candidate: string | null): string {
+  if (latest.reasoningPresent && !candidate) return "Gemini is reasoning";
+  if (candidate && isPlaceholder(candidate)) return "NotebookLM is working";
+  if (latest.generating) return "Answer is streaming";
+  if (candidate) return "Answer is settling";
+  return "Waiting for NotebookLM to respond";
+}
+
 export async function waitForStableAnswer(
   page: Page,
   options: AskOptions = {}
@@ -316,9 +393,17 @@ export async function waitForStableAnswer(
     ignoreTexts = [],
     stablePolls = 3,
     gateExtraPolls = DEFAULT_GATE_EXTRA_POLLS,
+    onProgress,
+    progressIntervalMs = 5_000,
   } = options;
 
   const deadline = Date.now() + timeoutMs;
+
+  const heartbeat = createProgressHeartbeat({
+    onProgress,
+    intervalMs: progressIntervalMs,
+    timeoutMs,
+  });
   const echoLower = question.trim().toLowerCase();
   const ignoreSet = new Set(ignoreTexts.map((t) => t.trim()).filter(Boolean));
   // Hard ceiling on poll iterations defends against pathological
@@ -351,6 +436,11 @@ export async function waitForStableAnswer(
       // Non-fatal extraction blip — try again next tick.
     }
     const candidate = latest.text;
+
+    // Heartbeat from inside the loop, covering every path below including the
+    // early `continue`s — the reasoning and placeholder windows are exactly
+    // where this wait is longest and where silence would be most misleading.
+    await heartbeat(describeWaitState(latest, candidate));
 
     // Pure-generation window: Gemini's reasoning component is mounted and no
     // answer node exists yet (issue #74). There is nothing to stabilise on, so
